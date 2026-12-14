@@ -70,9 +70,17 @@ export default function App() {
           // registration copy it to the clipboard so it can be pasted into the
           // repository secret exactly once.
           const hadToken = (await getStoredPushToken()) !== null;
-          const token = await registerForPushAsync();
-          if (token && !hadToken && mounted) {
-            await Clipboard.setStringAsync(token);
+          const { token, error } = await registerForPushAsync();
+          if (!mounted) return;
+          if (!token) {
+            // Never fail silently - the user needs to know registration broke.
+            Alert.alert('Σφάλμα εγγραφής push', error ?? 'Άγνωστο σφάλμα.');
+          } else if (!hadToken) {
+            try {
+              await Clipboard.setStringAsync(token);
+            } catch (copyError) {
+              console.warn('Clipboard copy failed:', copyError);
+            }
             Alert.alert(
               'Push token αντιγράφηκε',
               `${token}\n\nΕπικολλήστε το στο GitHub repository: Settings → Secrets and variables → Actions → New repository secret, όνομα EXPO_PUSH_TOKEN.`
