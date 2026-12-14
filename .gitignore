@@ -39,3 +39,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Firebase service account key (secret - never commit)
+*serviceaccount*.json
+/service-account*.json
+/google-services.json.backup
