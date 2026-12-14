@@ -1,0 +1,43 @@
+name: POE news notifications
+
+on:
+  schedule:
+    # Every 5 minutes, offset from the hour to dodge GitHub's scheduler backlog.
+    - cron: '3,8,13,18,23,28,33,38,43,48,53,58 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: poe-news-notifications
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check feed and send push notifications
+        run: node scripts/check-news.mjs
+        env:
+          EXPO_PUSH_TOKEN: ${{ secrets.EXPO_PUSH_TOKEN }}
+
+      - name: Commit updated push state
+        run: |
+          if [ -z "$(git status --porcelain .news-state.json)" ]; then
+            echo "State unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .news-state.json
+          git commit -m "chore: update news push state [skip ci]"
+          git push

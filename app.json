@@ -1,25 +1,59 @@
 {
   "expo": {
-    "name": "poe-app",
+    "name": "POE App",
     "slug": "poe-app",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#1a5276"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "gr.poe.app"
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#1a5276"
       },
-      "predictiveBackGestureEnabled": false
+      "package": "gr.poe.app",
+      "permissions": [
+        "INTERNET",
+        "RECEIVE_BOOT_COMPLETED",
+        "VIBRATE",
+        "SCHEDULE_EXACT_ALARM",
+        "WAKE_LOCK",
+        "ACCESS_NETWORK_STATE",
+        "FOREGROUND_SERVICE",
+        "POST_NOTIFICATIONS"
+      ]
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
+    "plugins": [
+      "expo-notifications",
+      [
+        "expo-task-manager",
+        {
+          "permissions": [
+            "RECEIVE_BOOT_COMPLETED"
+          ]
+        }
+      ],
+      "expo-background-task",
+      "expo-splash-screen",
+      "expo-font"
+    ],
+    "extra": {
+      "newsStateUrl": "",
+      "eas": {
+        "projectId": "0478561d-a92c-4545-8c98-5c3d6a6cfa29"
+      }
     }
   }
 }

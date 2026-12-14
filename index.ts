@@ -1,5 +1,9 @@
 import { registerRootComponent } from 'expo';
 
+// TaskManager.defineTask must run at module scope of the entry file so the
+// task is defined even when expo-task-manager loads the bundle headlessly in
+// the background.
+import './src/backgroundTask';
 import App from './App';
 
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);

@@ -1,20 +1,113 @@
-import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState, useRef } from 'react';
+import { Alert, AppState, Linking } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import * as Clipboard from 'expo-clipboard';
+import WebViewScreen from './src/WebViewScreen';
+import { requestNotificationPermissions } from './src/notify';
+import { registerBackgroundTask } from './src/backgroundTask';
+import { checkAndNotify } from './src/checkArticles';
+import { registerForPushAsync, getStoredPushToken } from './src/push';
+import { addNotifiedGuids } from './src/storage';
 
-export default function App() {
-  return (
-    <View style={styles.container}>
-      <Text>Open up App.tsx to start working on your app!</Text>
-      <StatusBar style="auto" />
-    </View>
-  );
+const CHECK_INTERVAL_MS = 15 * 60 * 1000;
+
+/** Remembers which article a tapped/shown notification belongs to. */
+function recordNotificationGuid(data: unknown): void {
+  const guid = (data as { guid?: unknown } | null | undefined)?.guid;
+  if (typeof guid === 'string' && guid) {
+    void addNotifiedGuids([guid]);
+  }
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});
+export default function App() {
+  const [articleUrl, setArticleUrl] = useState<string | null>(null);
+  const [initialized, setInitialized] = useState(false);
+  const notifCount = useRef(0);
+  const lastResponse = Notifications.useLastNotificationResponse();
+
+  const handleNotifUrl = (url: string) => {
+    notifCount.current += 1;
+    setArticleUrl(url);
+  };
+
+  useEffect(() => {
+    if (
+      lastResponse &&
+      lastResponse.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER
+    ) {
+      recordNotificationGuid(lastResponse.notification.request.content.data);
+      const url = lastResponse.notification.request.content.data?.url as string | undefined;
+      if (url) handleNotifUrl(url);
+    }
+  }, [lastResponse]);
+
+  useEffect(() => {
+    const sub = Notifications.addNotificationResponseReceivedListener(response => {
+      recordNotificationGuid(response.notification.request.content.data);
+      const url = response.notification.request.content.data?.url as string | undefined;
+      if (url) handleNotifUrl(url);
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    const init = async () => {
+      try {
+        await registerBackgroundTask();
+        const granted = await requestNotificationPermissions();
+        if (mounted && !granted) {
+          Alert.alert(
+            'Οι ειδοποιήσεις είναι απενεργοποιημένες',
+            'Για να λαμβάνετε ειδοποιήσεις όταν βγαίνει νέο άρθρο, ενεργοποιήστε τις ειδοποιήσεις της εφαρμογής από τις ρυθμίσεις.',
+            [
+              { text: 'Ακύρωση', style: 'cancel' },
+              { text: 'Ρυθμίσεις', onPress: () => Linking.openSettings() },
+            ]
+          );
+        } else if (granted) {
+          // Push token for the GitHub Actions pipeline. On the first ever
+          // registration copy it to the clipboard so it can be pasted into the
+          // repository secret exactly once.
+          const hadToken = (await getStoredPushToken()) !== null;
+          const token = await registerForPushAsync();
+          if (token && !hadToken && mounted) {
+            await Clipboard.setStringAsync(token);
+            Alert.alert(
+              'Push token αντιγράφηκε',
+              `${token}\n\nΕπικολλήστε το στο GitHub repository: Settings → Secrets and variables → Actions → New repository secret, όνομα EXPO_PUSH_TOKEN.`
+            );
+          }
+        }
+      } catch (error) {
+        console.error('App initialization failed:', error);
+      } finally {
+        if (mounted) setInitialized(true);
+      }
+      // Check for articles published while the app was closed. Not awaited so
+      // the first paint is not blocked by the network request.
+      checkAndNotify('launch');
+    };
+    init();
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    // The scheduled background task only runs while the app is in the
+    // background, so re-check on resume and every 15 minutes while active.
+    const appStateSubscription = AppState.addEventListener('change', state => {
+      if (state === 'active') checkAndNotify();
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') checkAndNotify();
+    }, CHECK_INTERVAL_MS);
+    return () => {
+      appStateSubscription.remove();
+      clearInterval(interval);
+    };
+  }, []);
+
+  if (!initialized) return null;
+
+  return <WebViewScreen notificationUrl={articleUrl} notifCount={notifCount.current} />;
+}
