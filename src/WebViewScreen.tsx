@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { Text, StyleSheet, TouchableOpacity, ActivityIndicator, StatusBar } from 'react-native';
+import { Text, View, StyleSheet, TouchableOpacity, ActivityIndicator, StatusBar } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -60,9 +60,15 @@ export default function WebViewScreen({ notificationUrl, notifCount }: Props) {
   }
 
   return (
-    <SafeAreaView style={styles.container} edges={[]}>
+    // Default edges = all four sides: content starts below every phone's
+    // status bar/notch and stops above the gesture bar (edge-to-edge safe).
+    <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor="#fff" />
-      {loading && <ActivityIndicator size="small" color="#1a5276" style={styles.loader} />}
+      {loading && (
+        <View style={styles.loader} pointerEvents="none">
+          <ActivityIndicator size="small" color="#1a5276" />
+        </View>
+      )}
       <WebView
         ref={webViewRef}
         source={{ uri: webViewUrl }}
@@ -82,7 +88,7 @@ export default function WebViewScreen({ notificationUrl, notifCount }: Props) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff' },
-  loader: { position: 'absolute', top: 40, left: 0, right: 0, zIndex: 1 },
+  loader: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1, alignItems: 'center', justifyContent: 'center' },
   webview: { flex: 1 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#fff', padding: 20 },
   errorTitle: { fontSize: 20, fontWeight: 'bold', color: '#2c3e50', marginTop: 16 },

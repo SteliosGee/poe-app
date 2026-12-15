@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Alert, AppState, Linking } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Clipboard from 'expo-clipboard';
+import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import WebViewScreen from './src/WebViewScreen';
 import { requestNotificationPermissions } from './src/notify';
 import { registerBackgroundTask } from './src/backgroundTask';
@@ -117,5 +118,12 @@ export default function App() {
 
   if (!initialized) return null;
 
-  return <WebViewScreen notificationUrl={articleUrl} notifCount={notifCount.current} />;
+  // SafeAreaProvider supplies the status-bar / notch / gesture-bar insets that
+  // WebViewScreen pads around, so content always renders below the status bar.
+  // initialWindowMetrics makes the insets available synchronously on first paint.
+  return (
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+      <WebViewScreen notificationUrl={articleUrl} notifCount={notifCount.current} />
+    </SafeAreaProvider>
+  );
 }
