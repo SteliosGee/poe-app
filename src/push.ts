@@ -2,6 +2,7 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ensureNotificationChannel } from './notify';
+import { syncPushTokenToFirestore } from './firebase';
 
 const PUSH_TOKEN_KEY = 'poe_push_token';
 
@@ -35,6 +36,9 @@ export async function registerForPushAsync(): Promise<PushRegistrationResult> {
     try {
       const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
       await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
+      // Fire-and-forget: publish the token so the server-side cron can find
+      // this device. Never delays or fails the registration flow.
+      void syncPushTokenToFirestore(token, Constants.expoConfig?.version ?? 'unknown');
       return { token };
     } catch (error) {
       lastError = error;

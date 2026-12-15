@@ -29,6 +29,7 @@ jobs:
         run: node scripts/check-news.mjs
         env:
           EXPO_PUSH_TOKEN: ${{ secrets.EXPO_PUSH_TOKEN }}
+          FIRESTORE_CREDENTIALS: ${{ secrets.FIRESTORE_CREDENTIALS }}
 
       - name: Commit updated push state
         run: |

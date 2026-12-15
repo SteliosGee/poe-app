@@ -4,14 +4,23 @@
  * through the Expo Push Service. Runs on a schedule in GitHub Actions.
  *
  * Environment:
- *   EXPO_PUSH_TOKEN  Expo push token of the device (repository secret).
- *                    Without it the run warns and exits without advancing state.
+ *   FIRESTORE_CREDENTIALS  Service account JSON (repository secret). Enables
+ *                    reading every registered device token from the Firestore
+ *                    `pushTokens` collection - apps register themselves, so
+ *                    no manual token management is needed. If configured but
+ *                    unreadable the run fails and retries next tick.
+ *   EXPO_PUSH_TOKEN  Fallback Expo push token (repository secret), used when
+ *                    Firestore is not configured or has no tokens yet.
  *   DRY_RUN=1        Print the push messages instead of sending them.
  *   STATE_FILE       State file path (default: .news-state.json).
  *
  * State only advances after the Expo Push Service accepted the messages, so a
  * failed run is retried on the next schedule tick.
+ *
+ * Firestore access uses only Node built-ins (crypto + fetch: service account
+ * JWT -> OAuth token -> Firestore REST) so the workflow needs no npm install.
  */
+import { createSign } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 
 const FEED_URL = 'https://poe.org.gr/feed/';
@@ -75,8 +84,8 @@ async function writeState(lastPushedGuid) {
   return state;
 }
 
-function buildMessages(items, token) {
-  return items.map(item => ({
+function buildMessages(pairs) {
+  return pairs.map(({ token, item }) => ({
     to: token,
     sound: 'default',
     title: 'Νέο Άρθρο - Π.Ο.Ε.',
@@ -87,8 +96,124 @@ function buildMessages(items, token) {
   }));
 }
 
+/** Exchanges a service account key for an OAuth access token (RS256 JWT). */
+async function getAccessToken(serviceAccount) {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const signingInput = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({
+    iss: serviceAccount.client_email,
+    scope: 'https://www.googleapis.com/auth/datastore',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: now,
+    exp: now + 3600,
+  })}`;
+  const signer = createSign('RSA-SHA256');
+  signer.update(signingInput);
+  const jwt = `${signingInput}.${signer.sign(serviceAccount.private_key, 'base64url')}`;
+
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: jwt,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`OAuth token exchange failed: HTTP ${response.status}`);
+  }
+  return (await response.json()).access_token;
+}
+
+function firestoreUrl(serviceAccount, collection, documentId) {
+  const base =
+    `https://firestore.googleapis.com/v1/projects/${serviceAccount.project_id}` +
+    '/databases/(default)/documents/' +
+    collection;
+  return documentId ? `${base}/${encodeURIComponent(documentId)}` : base;
+}
+
+/** Reads all `pushTokens` documents. Throws on auth/API errors (caller retries next tick). */
+async function readFirestoreTokens(serviceAccount) {
+  const accessToken = await getAccessToken(serviceAccount);
+  const tokens = [];
+  let pageToken = '';
+  do {
+    const url = new URL(firestoreUrl(serviceAccount, 'pushTokens'));
+    url.searchParams.set('pageSize', '300');
+    if (pageToken) url.searchParams.set('pageToken', pageToken);
+    const response = await fetch(url, {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) {
+      throw new Error(`Firestore read failed: HTTP ${response.status}`);
+    }
+    const body = await response.json();
+    for (const document of body.documents ?? []) {
+      const value = document.fields?.token?.stringValue;
+      if (typeof value === 'string' && value.length > 0) tokens.push(value);
+    }
+    pageToken = body.nextPageToken ?? '';
+  } while (pageToken);
+  return { tokens, accessToken };
+}
+
+/** Removes a token that Expo reports as DeviceNotRegistered (app uninstalled). */
+async function pruneDeadToken(serviceAccount, accessToken, token) {
+  try {
+    const response = await fetch(firestoreUrl(serviceAccount, 'pushTokens', token), {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    if (response.ok || response.status === 404) {
+      console.log(`Pruned unregistered token from Firestore: ${token}`);
+    } else {
+      console.warn(`::warning::Pruning token failed: HTTP ${response.status}`);
+    }
+  } catch (error) {
+    console.warn(`::warning::Pruning token failed: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/**
+ * Resolves the push targets for this run. Firestore is authoritative when
+ * configured; the env token is a fallback for a fresh project (no app has
+ * registered yet) or when Firestore is not configured at all.
+ */
+async function getPushTargets(dryRun) {
+  const tokens = [];
+  let serviceAccount = null;
+  let accessToken = null;
+
+  const rawCredentials = process.env.FIRESTORE_CREDENTIALS;
+  if (rawCredentials) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawCredentials);
+    } catch {
+      throw new Error('FIRESTORE_CREDENTIALS is not valid JSON');
+    }
+    const result = await readFirestoreTokens(parsed);
+    tokens.push(...result.tokens);
+    accessToken = result.accessToken;
+    serviceAccount = parsed;
+    console.log(`Firestore: found ${tokens.length} registered token(s).`);
+  }
+
+  if (tokens.length === 0) {
+    const fallback = process.env.EXPO_PUSH_TOKEN;
+    if (fallback) {
+      tokens.push(fallback);
+      console.log('Using EXPO_PUSH_TOKEN fallback.');
+    } else if (dryRun) {
+      tokens.push('DRY_RUN_TOKEN');
+    }
+  }
+
+  return { tokens: [...new Set(tokens)], serviceAccount, accessToken };
+}
+
 async function main() {
-  const token = process.env.EXPO_PUSH_TOKEN ?? '';
   const dryRun = process.env.DRY_RUN === '1';
 
   const response = await fetch(FEED_URL);
@@ -122,18 +247,22 @@ async function main() {
     return;
   }
 
-  const messages = buildMessages(newItems, token);
+  const { tokens, serviceAccount, accessToken } = await getPushTargets(dryRun);
+
+  if (tokens.length === 0) {
+    console.log(
+      `::warning::No push tokens available (FIRESTORE_CREDENTIALS / EXPO_PUSH_TOKEN not configured) - skipping ${newItems.length} new article(s).`
+    );
+    return;
+  }
+
+  // One message per (device token, new article) pair.
+  const pairs = tokens.flatMap(token => newItems.map(item => ({ token, item })));
+  const messages = buildMessages(pairs);
 
   if (dryRun) {
     console.log(`Would send ${messages.length} message(s):`);
     console.log(JSON.stringify(messages, null, 2));
-    return;
-  }
-
-  if (!token) {
-    console.log(
-      `::warning::EXPO_PUSH_TOKEN is not configured - skipping ${newItems.length} new article(s). Add the repository secret to enable push notifications.`
-    );
     return;
   }
 
@@ -159,13 +288,24 @@ async function main() {
   for (const ticket of failed) {
     console.error(`Push ticket error: ${ticket.message} ${JSON.stringify(ticket.details ?? {})}`);
   }
+
+  // Drop tokens Expo no longer recognizes (app uninstalled / reinstalled).
+  if (serviceAccount && accessToken) {
+    for (let i = 0; i < tickets.length; i++) {
+      const ticket = tickets[i];
+      if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
+        await pruneDeadToken(serviceAccount, accessToken, pairs[i]?.token);
+      }
+    }
+  }
+
   if (failed.length === tickets.length) {
     throw new Error('Every push ticket failed - state left untouched for a retry.');
   }
 
   const newState = await writeState(newItems[0].guid);
   console.log(
-    `Sent ${tickets.length - failed.length}/${tickets.length} notification(s); state -> ${newState.lastPushedGuid}`
+    `Sent ${tickets.length - failed.length}/${tickets.length} notification(s) to ${tokens.length} device(s); state -> ${newState.lastPushedGuid}`
   );
 }
 
