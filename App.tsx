@@ -1,13 +1,12 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Alert, AppState, Linking } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import WebViewScreen from './src/WebViewScreen';
 import { requestNotificationPermissions } from './src/notify';
 import { registerBackgroundTask } from './src/backgroundTask';
 import { checkAndNotify } from './src/checkArticles';
-import { registerForPushAsync, getStoredPushToken } from './src/push';
+import { registerForPushAsync } from './src/push';
 import { addNotifiedGuids } from './src/storage';
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -67,25 +66,14 @@ export default function App() {
             ]
           );
         } else if (granted) {
-          // Push token for the GitHub Actions pipeline. On the first ever
-          // registration copy it to the clipboard so it can be pasted into the
-          // repository secret exactly once.
-          const hadToken = (await getStoredPushToken()) !== null;
+          // Registers the push token: stored locally and published to
+          // Firestore so the server-side cron finds this device automatically.
+          // Fully automatic - no token copying or secrets setup by the user.
           const { token, error } = await registerForPushAsync();
           if (!mounted) return;
           if (!token) {
             // Never fail silently - the user needs to know registration broke.
             Alert.alert('Σφάλμα εγγραφής push', error ?? 'Άγνωστο σφάλμα.');
-          } else if (!hadToken) {
-            try {
-              await Clipboard.setStringAsync(token);
-            } catch (copyError) {
-              console.warn('Clipboard copy failed:', copyError);
-            }
-            Alert.alert(
-              'Push token αντιγράφηκε',
-              `${token}\n\nΕπικολλήστε το στο GitHub repository: Settings → Secrets and variables → Actions → New repository secret, όνομα EXPO_PUSH_TOKEN.`
-            );
           }
         }
       } catch (error) {
