@@ -81,6 +81,11 @@ export default function WebViewScreen({ notificationUrl, notifCount }: Props) {
         domStorageEnabled
         startInLoadingState
         allowsBackForwardNavigationGestures
+        // Android WebView inherits the phone's system font size by default,
+        // which blows the website's text up 30-40% on devices with a large
+        // font setting and makes the fixed-height hero text overlap. Pin the
+        // page zoom to 100% so every phone renders the site identically.
+        textZoom={100}
       />
     </SafeAreaView>
   );
