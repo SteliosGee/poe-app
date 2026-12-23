@@ -37,7 +37,13 @@
       ]
     },
     "plugins": [
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#1a5276"
+        }
+      ],
       [
         "expo-task-manager",
         {

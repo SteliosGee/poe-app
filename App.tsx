@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { Alert, AppState, Linking } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import * as SplashScreen from 'expo-splash-screen';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import WebViewScreen from './src/WebViewScreen';
 import { requestNotificationPermissions } from './src/notify';
@@ -23,7 +24,14 @@ export default function App() {
   const [articleUrl, setArticleUrl] = useState<string | null>(null);
   const [initialized, setInitialized] = useState(false);
   const notifCount = useRef(0);
+  const splashHidden = useRef(false);
   const lastResponse = Notifications.useLastNotificationResponse();
+
+  const hideSplash = useCallback(() => {
+    if (splashHidden.current) return;
+    splashHidden.current = true;
+    SplashScreen.hideAsync().catch(() => {});
+  }, []);
 
   const handleNotifUrl = (url: string) => {
     notifCount.current += 1;
@@ -78,6 +86,8 @@ export default function App() {
         }
       } catch (error) {
         console.error('App initialization failed:', error);
+        // Never leave the native splash stuck if initialization throws.
+        hideSplash();
       } finally {
         if (mounted) setInitialized(true);
       }
@@ -87,7 +97,7 @@ export default function App() {
     };
     init();
     return () => { mounted = false; };
-  }, []);
+  }, [hideSplash]);
 
   useEffect(() => {
     // The scheduled background task only runs while the app is in the
@@ -111,7 +121,11 @@ export default function App() {
   // initialWindowMetrics makes the insets available synchronously on first paint.
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-      <WebViewScreen notificationUrl={articleUrl} notifCount={notifCount.current} />
+      <WebViewScreen
+        notificationUrl={articleUrl}
+        notifCount={notifCount.current}
+        onFirstLoadEnd={hideSplash}
+      />
     </SafeAreaProvider>
   );
 }

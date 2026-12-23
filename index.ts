@@ -1,4 +1,9 @@
 import { registerRootComponent } from 'expo';
+import * as SplashScreen from 'expo-splash-screen';
+
+// Keep the native splash screen visible until App finishes init and the
+// WebView's first load ends (or errors). Must be called at module scope.
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 // TaskManager.defineTask must run at module scope of the entry file so the
 // task is defined even when expo-task-manager loads the bundle headlessly in
