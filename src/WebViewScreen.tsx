@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Network from 'expo-network';
 
 const WEBSITE_URL = 'https://poe.org.gr';
 const INTERNAL_HOST = 'poe.org.gr';
@@ -138,6 +139,11 @@ export default function WebViewScreen({ notificationUrl, notifCount, onFirstLoad
     notifCount > 0 && notificationUrl ? notificationUrl : WEBSITE_URL
   );
   const prevNotifCount = useRef(notifCount);
+  // Guards against an infinite retry loop when the error is not network
+  // related: the immediate connectivity check runs at most once per error
+  // streak. Connectivity transitions still retry via the listener, and the
+  // flag resets after a successful page load or a manual retry.
+  const autoRetryCheckUsedRef = useRef(false);
 
   const notifyFirstLoadEnd = () => {
     if (firstLoadEndNotified.current) return;
@@ -146,6 +152,9 @@ export default function WebViewScreen({ notificationUrl, notifCount, onFirstLoad
   };
 
   const handleLoadStart = () => setLoading(true);
+  const handleLoad = () => {
+    autoRetryCheckUsedRef.current = false;
+  };
   const handleLoadEnd = () => {
     setLoading(false);
     notifyFirstLoadEnd();
@@ -157,6 +166,7 @@ export default function WebViewScreen({ notificationUrl, notifCount, onFirstLoad
     notifyFirstLoadEnd();
   };
   const handleRetry = () => {
+    autoRetryCheckUsedRef.current = false;
     setError(false);
     webViewRef.current?.reload();
   };
@@ -195,6 +205,45 @@ export default function WebViewScreen({ notificationUrl, notifCount, onFirstLoad
   }, [notifCount, notificationUrl]);
 
   useEffect(() => {
+    if (!error) return;
+
+    let cancelled = false;
+    let retried = false;
+    const retryIfConnected = () => {
+      if (cancelled || retried) return;
+      retried = true;
+      setError(false);
+      webViewRef.current?.reload();
+    };
+
+    const subscription = Network.addNetworkStateListener(state => {
+      if (state.isConnected === true) {
+        retryIfConnected();
+      }
+    });
+
+    // Covers the race where connectivity returned between onError and the
+    // subscription being registered.
+    if (!autoRetryCheckUsedRef.current) {
+      autoRetryCheckUsedRef.current = true;
+      Network.getNetworkStateAsync()
+        .then(state => {
+          if (state.isConnected === true) {
+            retryIfConnected();
+          }
+        })
+        .catch(() => {
+          // If the current state cannot be read, rely on the listener.
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [error]);
+
+  useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (error) return false;
       if (canGoBackRef.current && webViewRef.current) {
@@ -212,6 +261,7 @@ export default function WebViewScreen({ notificationUrl, notifCount, onFirstLoad
         <StatusBar barStyle="dark-content" backgroundColor="#fff" />
         <Text style={styles.errorTitle}>Σφάλμα Σύνδεσης</Text>
         <Text style={styles.errorText}>Ελέγξτε τη σύνδεση Internet και δοκιμάστε ξανά</Text>
+        <Text style={styles.errorHint}>Η σελίδα θα φορτώσει αυτόματα μόλις επανέλθει η σύνδεση.</Text>
         <TouchableOpacity onPress={handleRetry} style={styles.retryBtn}>
           <Text style={styles.retryText}>Δοκιμή Ξανά</Text>
         </TouchableOpacity>
@@ -234,6 +284,7 @@ export default function WebViewScreen({ notificationUrl, notifCount, onFirstLoad
         source={{ uri: webViewUrl }}
         style={styles.webview}
         onLoadStart={handleLoadStart}
+        onLoad={handleLoad}
         onLoadEnd={handleLoadEnd}
         onError={handleError}
         onNavigationStateChange={handleNavigationStateChange}
@@ -269,6 +320,7 @@ const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#fff', padding: 20 },
   errorTitle: { fontSize: 20, fontWeight: 'bold', color: '#2c3e50', marginTop: 16 },
   errorText: { fontSize: 14, color: '#7f8c8d', textAlign: 'center', marginTop: 8 },
+  errorHint: { fontSize: 12, color: '#95a5a6', textAlign: 'center', marginTop: 6 },
   retryBtn: { marginTop: 20, backgroundColor: '#1a5276', paddingHorizontal: 32, paddingVertical: 12, borderRadius: 8 },
   retryText: { color: '#fff', fontSize: 16, fontWeight: '600' },
 });
