@@ -1,5 +1,5 @@
 import { fetchRSSFeed, getNewItems } from './rss';
-import { sendNewArticlesNotification } from './notify';
+import { sendNotification } from './notify';
 import { getNewsStateUrl } from './config';
 import { getStoredPushToken } from './push';
 import {
@@ -116,14 +116,29 @@ async function runCheck(mode: CheckMode): Promise<CheckOutcome> {
       return 'no-new-articles';
     }
 
-    const sent = await sendNewArticlesNotification(toNotify);
-    if (!sent) {
-      // Keep the markers untouched so the next check retries.
+    let anyFailed = false;
+    for (const item of toNotify) {
+      const sent = await sendNotification(
+        'Νέο Άρθρο - Π.Ο.Ε.',
+        item.title,
+        item.link,
+        item.guid
+      );
+      if (sent) {
+        // Record each delivered guid immediately so a retry after a partial
+        // failure never notifies about the same article twice.
+        await addNotifiedGuids([item.guid]);
+      } else {
+        anyFailed = true;
+      }
+    }
+    if (anyFailed) {
+      // Keep the markers untouched; the next check recomputes newItems and the
+      // notified-guid filter skips the articles already delivered above.
       return 'failed';
     }
 
-    await addNotifiedGuids(toNotify.map(item => item.guid));
-    await setLastNotifiedGuid(toNotify[0].guid);
+    await setLastNotifiedGuid(newestGuid);
     await setLastSeenGuid(newestGuid);
     return 'notified';
   } catch (error) {

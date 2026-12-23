@@ -1,0 +1,40 @@
+rules_version = '2';
+
+// Security rules for the `pushTokens` collection used by the GitHub Actions
+// cron to discover devices that registered for push notifications.
+//
+// Each document id equals the Expo push token and contains exactly four
+// validated fields written by the app (src/firebase.ts):
+//   - token:       string equal to the document id, in Expo push token format
+//   - platform:    'android' or 'ios'
+//   - appVersion:  string of at most 32 characters
+//   - updatedAt:   numeric epoch milliseconds within a sane range
+//
+// Clients may only create or refresh their own token document. Reads and
+// deletes are denied for clients; the cron uses the Admin (service account)
+// REST API, which bypasses these rules, to read tokens and prune stale ones.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /pushTokens/{token} {
+      function isValidTokenDocument() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['token', 'platform', 'updatedAt', 'appVersion'])
+          && data.keys().hasAll(['token', 'platform', 'updatedAt', 'appVersion'])
+          && data.token is string
+          && data.token == token
+          && data.token.matches('^(Exponent|Expo)PushToken\\[[A-Za-z0-9_-]{16,64}\\]$')
+          && data.platform in ['android', 'ios']
+          && data.appVersion is string
+          && data.appVersion.size() <= 32
+          && data.updatedAt is number
+          && data.updatedAt > 1600000000000
+          && data.updatedAt < 4102444800000;
+      }
+
+      allow create: if isValidTokenDocument();
+      allow update: if isValidTokenDocument();
+      allow read: if false;
+      allow delete: if false;
+    }
+  }
+}

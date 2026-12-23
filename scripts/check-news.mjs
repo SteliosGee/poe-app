@@ -22,13 +22,33 @@
  */
 import { createSign } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 
 const FEED_URL = 'https://poe.org.gr/feed/';
 const PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const CHANNEL_ID = 'poe-news';
 const CRON_SOURCE = 'poe-cron';
 const MAX_NEW_ARTICLES = 5;
+const MAX_DEVICES_PER_RUN = 5000;
+const EXPO_PUSH_BATCH_SIZE = 100;
+const PUSH_TOKEN_REGEX = /^(Exponent|Expo)PushToken\[[A-Za-z0-9_-]{16,64}\]$/;
 const STATE_FILE = process.env.STATE_FILE ?? '.news-state.json';
+
+export function isValidPushToken(token) {
+  return typeof token === 'string' && PUSH_TOKEN_REGEX.test(token);
+}
+
+export function maskToken(token) {
+  return `…${typeof token === 'string' ? token.slice(-6) : ''}`;
+}
+
+export function chunkItems(items, size = EXPO_PUSH_BATCH_SIZE) {
+  const chunks = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
 
 function decodeEntities(text) {
   return text
@@ -137,6 +157,7 @@ function firestoreUrl(serviceAccount, collection, documentId) {
 async function readFirestoreTokens(serviceAccount) {
   const accessToken = await getAccessToken(serviceAccount);
   const tokens = [];
+  const invalidDocIds = [];
   let pageToken = '';
   do {
     const url = new URL(firestoreUrl(serviceAccount, 'pushTokens'));
@@ -151,28 +172,47 @@ async function readFirestoreTokens(serviceAccount) {
     const body = await response.json();
     for (const document of body.documents ?? []) {
       const value = document.fields?.token?.stringValue;
-      if (typeof value === 'string' && value.length > 0) tokens.push(value);
+      if (isValidPushToken(value)) {
+        tokens.push(value);
+      } else {
+        const docId =
+          typeof document.name === 'string' ? document.name.split('/').pop() : '';
+        if (docId) invalidDocIds.push(docId);
+      }
     }
     pageToken = body.nextPageToken ?? '';
   } while (pageToken);
-  return { tokens, accessToken };
+  console.log(
+    `Firestore: ${tokens.length} valid token(s), ${invalidDocIds.length} invalid token document(s).`
+  );
+  return { tokens, invalidDocIds, accessToken };
 }
 
-/** Removes a token that Expo reports as DeviceNotRegistered (app uninstalled). */
-async function pruneDeadToken(serviceAccount, accessToken, token) {
+/** Removes a stale (or malformed) token document from Firestore. */
+async function pruneToken(serviceAccount, accessToken, documentId, kind) {
   try {
-    const response = await fetch(firestoreUrl(serviceAccount, 'pushTokens', token), {
+    const response = await fetch(firestoreUrl(serviceAccount, 'pushTokens', documentId), {
       method: 'DELETE',
       headers: { authorization: `Bearer ${accessToken}` },
     });
     if (response.ok || response.status === 404) {
-      console.log(`Pruned unregistered token from Firestore: ${token}`);
+      console.log(`Pruned ${kind} from Firestore: ${maskToken(documentId)}`);
     } else {
-      console.warn(`::warning::Pruning token failed: HTTP ${response.status}`);
+      console.warn(`::warning::Pruning ${kind} failed: HTTP ${response.status}`);
     }
   } catch (error) {
-    console.warn(`::warning::Pruning token failed: ${error instanceof Error ? error.message : error}`);
+    console.warn(`::warning::Pruning ${kind} failed: ${error instanceof Error ? error.message : error}`);
   }
+}
+
+/** Removes a token that Expo reports as DeviceNotRegistered (app uninstalled). */
+async function pruneDeadToken(serviceAccount, accessToken, token) {
+  await pruneToken(serviceAccount, accessToken, token, 'unregistered token');
+}
+
+/** Removes a document whose token field is missing or malformed. */
+async function pruneInvalidToken(serviceAccount, accessToken, documentId) {
+  await pruneToken(serviceAccount, accessToken, documentId, 'invalid token document');
 }
 
 /**
@@ -197,7 +237,10 @@ async function getPushTargets(dryRun) {
     tokens.push(...result.tokens);
     accessToken = result.accessToken;
     serviceAccount = parsed;
-    console.log(`Firestore: found ${tokens.length} registered token(s).`);
+    for (const docId of result.invalidDocIds) {
+      await pruneInvalidToken(serviceAccount, accessToken, docId);
+    }
+    console.log(`Firestore: found ${result.tokens.length} registered valid token(s).`);
   }
 
   if (tokens.length === 0) {
@@ -210,7 +253,18 @@ async function getPushTargets(dryRun) {
     }
   }
 
-  return { tokens: [...new Set(tokens)], serviceAccount, accessToken };
+  const uniqueTokens = [...new Set(tokens)];
+  if (uniqueTokens.length > MAX_DEVICES_PER_RUN) {
+    console.warn(
+      `::warning::Found ${uniqueTokens.length} valid push tokens; processing only the first ${MAX_DEVICES_PER_RUN} this run.`
+    );
+    return {
+      tokens: uniqueTokens.slice(0, MAX_DEVICES_PER_RUN),
+      serviceAccount,
+      accessToken,
+    };
+  }
+  return { tokens: uniqueTokens, serviceAccount, accessToken };
 }
 
 async function main() {
@@ -262,31 +316,53 @@ async function main() {
 
   if (dryRun) {
     console.log(`Would send ${messages.length} message(s):`);
-    console.log(JSON.stringify(messages, null, 2));
+    console.log(
+      JSON.stringify(
+        messages.map(message => ({ ...message, to: maskToken(message.to) })),
+        null,
+        2
+      )
+    );
     return;
   }
 
-  const pushResponse = await fetch(PUSH_URL, {
-    method: 'POST',
-    headers: {
-      accept: 'application/json',
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(messages),
-  });
-  if (!pushResponse.ok) {
-    throw new Error(`Push API request failed: HTTP ${pushResponse.status}`);
-  }
+  const tickets = [];
+  const ticketPairs = [];
+  const failed = [];
+  const batches = chunkItems(messages, EXPO_PUSH_BATCH_SIZE);
 
-  const result = await pushResponse.json();
-  if (Array.isArray(result.errors) && result.errors.length > 0) {
-    throw new Error(`Push API errors: ${JSON.stringify(result.errors)}`);
-  }
+  for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
+    const messageBatch = batches[batchIndex];
+    const offset = batchIndex * EXPO_PUSH_BATCH_SIZE;
+    const pairBatch = pairs.slice(offset, offset + messageBatch.length);
 
-  const tickets = Array.isArray(result.data) ? result.data : [];
-  const failed = tickets.filter(ticket => ticket.status === 'error');
-  for (const ticket of failed) {
-    console.error(`Push ticket error: ${ticket.message} ${JSON.stringify(ticket.details ?? {})}`);
+    const pushResponse = await fetch(PUSH_URL, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(messageBatch),
+    });
+    if (!pushResponse.ok) {
+      throw new Error(`Push API request failed: HTTP ${pushResponse.status}`);
+    }
+
+    const result = await pushResponse.json();
+    if (Array.isArray(result.errors) && result.errors.length > 0) {
+      throw new Error(`Push API errors: ${JSON.stringify(result.errors)}`);
+    }
+
+    const batchTickets = Array.isArray(result.data) ? result.data : [];
+    for (let i = 0; i < batchTickets.length; i++) {
+      const ticket = batchTickets[i];
+      tickets.push(ticket);
+      ticketPairs.push(pairBatch[i]);
+      if (ticket.status === 'error') {
+        failed.push(ticket);
+        console.error(`Push ticket error: ${ticket.message} ${JSON.stringify(ticket.details ?? {})}`);
+      }
+    }
   }
 
   // Drop tokens Expo no longer recognizes (app uninstalled / reinstalled).
@@ -294,7 +370,8 @@ async function main() {
     for (let i = 0; i < tickets.length; i++) {
       const ticket = tickets[i];
       if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
-        await pruneDeadToken(serviceAccount, accessToken, pairs[i]?.token);
+        const token = ticketPairs[i]?.token;
+        if (token) await pruneDeadToken(serviceAccount, accessToken, token);
       }
     }
   }
@@ -309,7 +386,9 @@ async function main() {
   );
 }
 
-main().catch(error => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

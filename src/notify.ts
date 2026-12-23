@@ -1,6 +1,5 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import type { RSSItem } from './rss';
 import { addNotifiedGuids, hasNotifiedGuid } from './storage';
 
 export const NOTIFICATION_CHANNEL_ID = 'poe-news';
@@ -73,15 +72,19 @@ export async function requestNotificationPermissions(): Promise<boolean> {
 export async function sendNotification(
   title: string,
   body: string,
-  url?: string
+  url?: string,
+  guid?: string
 ): Promise<boolean> {
   try {
     await ensureNotificationChannel();
+    const data: { url?: string; guid?: string } = {};
+    if (url) data.url = url;
+    if (guid) data.guid = guid;
     await Notifications.scheduleNotificationAsync({
       content: {
         title,
         body,
-        data: url ? { url } : {},
+        data,
         sound: true,
       },
       // On Android the channel must be part of the trigger; `content.channelId`
@@ -96,14 +99,3 @@ export async function sendNotification(
   }
 }
 
-export async function sendNewArticlesNotification(items: RSSItem[]): Promise<boolean> {
-  if (items.length === 0) return true;
-  if (items.length === 1) {
-    return sendNotification('Νέο Άρθρο - Π.Ο.Ε.', items[0].title, items[0].link);
-  }
-  return sendNotification(
-    `${items.length} Νέα Άρθρα - Π.Ο.Ε.`,
-    items[0].title + ` και ${items.length - 1} ακόμα`,
-    items[0].link
-  );
-}
