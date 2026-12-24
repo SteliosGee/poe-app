@@ -51,3 +51,23 @@ export async function addNotifiedGuids(guids: string[]): Promise<void> {
     console.error('Storage error:', e);
   }
 }
+
+const NOTIF_SETTINGS_PROMPT_KEY = 'poe_notif_settings_prompt_at';
+
+/** Timestamp of the last "enable notifications in settings" prompt. */
+export async function getNotifSettingsPromptAt(): Promise<number> {
+  try {
+    const raw = await AsyncStorage.getItem(NOTIF_SETTINGS_PROMPT_KEY);
+    return raw ? Number(raw) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function setNotifSettingsPromptAt(timestamp: number): Promise<void> {
+  try {
+    await AsyncStorage.setItem(NOTIF_SETTINGS_PROMPT_KEY, String(timestamp));
+  } catch (e) {
+    console.error('Storage error:', e);
+  }
+}

@@ -56,11 +56,38 @@ export async function ensureNotificationChannel(): Promise<void> {
   }
 }
 
+export interface NotificationPermissionState {
+  granted: boolean;
+  /** True while Android would still show the system permission dialog again. */
+  canAskAgain: boolean;
+}
+
+/**
+ * Reads the current notification permission state. On Android 13+ the system
+ * dialog can be requested again on later launches while `canAskAgain` is
+ * true; once the user chose "don't ask again" (or denied twice) it is false
+ * and the only way back is the system settings screen.
+ */
+export async function getNotificationPermissionState(): Promise<NotificationPermissionState> {
+  try {
+    await ensureNotificationChannel();
+    const permission = await Notifications.getPermissionsAsync();
+    return {
+      granted: permission.status === 'granted',
+      canAskAgain: permission.canAskAgain !== false,
+    };
+  } catch (error) {
+    console.error('Failed to read notification permissions:', error);
+    return { granted: false, canAskAgain: true };
+  }
+}
+
 export async function requestNotificationPermissions(): Promise<boolean> {
   try {
     await ensureNotificationChannel();
-    const { status: existing } = await Notifications.getPermissionsAsync();
-    if (existing === 'granted') return true;
+    const existing = await Notifications.getPermissionsAsync();
+    if (existing.status === 'granted') return true;
+    if (existing.canAskAgain === false) return false;
     const { status } = await Notifications.requestPermissionsAsync();
     return status === 'granted';
   } catch (error) {

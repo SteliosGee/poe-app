@@ -11,14 +11,23 @@ import {
 import * as Notifications from 'expo-notifications';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import WebViewScreen from './src/WebViewScreen';
-import { requestNotificationPermissions } from './src/notify';
+import {
+  requestNotificationPermissions,
+  getNotificationPermissionState,
+} from './src/notify';
 import { registerBackgroundTask } from './src/backgroundTask';
 import { checkAndNotify } from './src/checkArticles';
 import { registerForPushAsync } from './src/push';
-import { addNotifiedGuids } from './src/storage';
+import {
+  addNotifiedGuids,
+  getNotifSettingsPromptAt,
+  setNotifSettingsPromptAt,
+} from './src/storage';
 import { SPLASH_IMAGE_URI } from './src/splashData';
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
+// Re-prompt about enabling notifications in system settings at most weekly.
+const SETTINGS_PROMPT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Remembers which article a tapped/shown notification belongs to. */
 function recordNotificationGuid(data: unknown): void {
@@ -33,7 +42,64 @@ export default function App() {
   const [initialized, setInitialized] = useState(false);
   const [firstLoadEnded, setFirstLoadEnded] = useState(false);
   const notifCount = useRef(0);
+  const pushRegisteredRef = useRef(false);
+  const settingsPromptShownRef = useRef(false);
   const lastResponse = Notifications.useLastNotificationResponse();
+
+  /** Registers this device's push token (idempotent). */
+  const ensurePushRegistered = async (silent: boolean): Promise<void> => {
+    if (pushRegisteredRef.current) return;
+    // Registers the push token: stored locally and published to Firestore so
+    // the server-side cron finds this device automatically.
+    const { token, error } = await registerForPushAsync();
+    if (token) {
+      pushRegisteredRef.current = true;
+    } else if (!silent) {
+      // Never fail silently - the user needs to know registration broke.
+      Alert.alert('Σφάλμα εγγραφής push', error ?? 'Άγνωστο σφάλμα.');
+    }
+  };
+
+  /** Prompts to enable notifications in system settings (at most weekly). */
+  const promptEnableNotifications = async (): Promise<void> => {
+    if (settingsPromptShownRef.current) return;
+    const now = Date.now();
+    const last = await getNotifSettingsPromptAt();
+    if (now - last < SETTINGS_PROMPT_COOLDOWN_MS) return;
+    settingsPromptShownRef.current = true;
+    await setNotifSettingsPromptAt(now);
+    Alert.alert(
+      'Οι ειδοποιήσεις είναι απενεργοποιημένες',
+      'Για να λαμβάνετε ειδοποιήσεις όταν βγαίνει νέο άρθρο, ενεργοποιήστε τις ειδοποιήσεις της εφαρμογής από τις ρυθμίσεις.',
+      [
+        { text: 'Ακύρωση', style: 'cancel' },
+        { text: 'Ρυθμίσεις', onPress: () => { void Linking.openSettings(); } },
+      ]
+    );
+  };
+
+  /**
+   * Checks notification permission. Android 13+ lets us show the system dialog
+   * again on later launches as long as the user has not chosen "don't ask
+   * again" (`canAskAgain`); after that the only route is system settings, so
+   * we show a settings prompt instead (rate-limited) and re-check on resume.
+   */
+  const syncNotificationAccess = async (askIfPossible: boolean): Promise<void> => {
+    const state = await getNotificationPermissionState();
+    if (state.granted) {
+      await ensurePushRegistered(!askIfPossible);
+      return;
+    }
+    if (!askIfPossible) return;
+    if (state.canAskAgain) {
+      const granted = await requestNotificationPermissions();
+      if (granted) {
+        await ensurePushRegistered(false);
+        return;
+      }
+    }
+    await promptEnableNotifications();
+  };
 
   const handleNotifUrl = (url: string) => {
     notifCount.current += 1;
@@ -65,27 +131,7 @@ export default function App() {
     const init = async () => {
       try {
         await registerBackgroundTask();
-        const granted = await requestNotificationPermissions();
-        if (mounted && !granted) {
-          Alert.alert(
-            'Οι ειδοποιήσεις είναι απενεργοποιημένες',
-            'Για να λαμβάνετε ειδοποιήσεις όταν βγαίνει νέο άρθρο, ενεργοποιήστε τις ειδοποιήσεις της εφαρμογής από τις ρυθμίσεις.',
-            [
-              { text: 'Ακύρωση', style: 'cancel' },
-              { text: 'Ρυθμίσεις', onPress: () => Linking.openSettings() },
-            ]
-          );
-        } else if (granted) {
-          // Registers the push token: stored locally and published to
-          // Firestore so the server-side cron finds this device automatically.
-          // Fully automatic - no token copying or secrets setup by the user.
-          const { token, error } = await registerForPushAsync();
-          if (!mounted) return;
-          if (!token) {
-            // Never fail silently - the user needs to know registration broke.
-            Alert.alert('Σφάλμα εγγραφής push', error ?? 'Άγνωστο σφάλμα.');
-          }
-        }
+        await syncNotificationAccess(true);
       } catch (error) {
         console.error('App initialization failed:', error);
       } finally {
@@ -103,7 +149,12 @@ export default function App() {
     // The scheduled background task only runs while the app is in the
     // background, so re-check on resume and every 15 minutes while active.
     const appStateSubscription = AppState.addEventListener('change', state => {
-      if (state === 'active') checkAndNotify();
+      if (state === 'active') {
+        // The user may have just returned from system settings after enabling
+        // notifications; re-check and register the push token if so.
+        void syncNotificationAccess(false);
+        checkAndNotify();
+      }
     });
     const interval = setInterval(() => {
       if (AppState.currentState === 'active') checkAndNotify();

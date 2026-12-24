@@ -31,10 +31,7 @@
         "INTERNET",
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE",
-        "SCHEDULE_EXACT_ALARM",
-        "WAKE_LOCK",
         "ACCESS_NETWORK_STATE",
-        "FOREGROUND_SERVICE",
         "POST_NOTIFICATIONS"
       ]
     },
@@ -65,7 +62,8 @@
           "backgroundColor": "#ffffff"
         }
       ],
-      "./plugins/withPoeLaunchTheme"
+      "./plugins/withPoeLaunchTheme",
+      "./plugins/withTrimPermissions"
     ],
     "extra": {
       "newsStateUrl": "",
