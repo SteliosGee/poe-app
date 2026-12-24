@@ -62,7 +62,7 @@
           "image": "./assets/splash-blank.png",
           "imageWidth": 100,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff"
+          "backgroundColor": "#00000000"
         }
       ]
     ],
