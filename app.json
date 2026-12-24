@@ -62,13 +62,10 @@
           "image": "./assets/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
-          "dark": {
-            "image": "./assets/splash-icon.png",
-            "backgroundColor": "#1b1b1b"
-          }
+          "backgroundColor": "#ffffff"
         }
-      ]
+      ],
+      "./plugins/withPoeLaunchTheme"
     ],
     "extra": {
       "newsStateUrl": "",

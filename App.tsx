@@ -7,10 +7,8 @@ import {
   StatusBar,
   StyleSheet,
   View,
-  useColorScheme,
 } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import * as SplashScreen from 'expo-splash-screen';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import WebViewScreen from './src/WebViewScreen';
 import { requestNotificationPermissions } from './src/notify';
@@ -36,13 +34,6 @@ export default function App() {
   const [firstLoadEnded, setFirstLoadEnded] = useState(false);
   const notifCount = useRef(0);
   const lastResponse = Notifications.useLastNotificationResponse();
-  const isDark = useColorScheme() === 'dark';
-
-  // Hide the native splash as soon as the JS launch overlay (identical look:
-  // same background color + same centered seal at the same size) has painted.
-  useEffect(() => {
-    SplashScreen.hideAsync().catch(() => {});
-  }, []);
 
   const handleNotifUrl = (url: string) => {
     notifCount.current += 1;
@@ -142,16 +133,8 @@ export default function App() {
         />
       )}
       {showSplash && (
-        <View
-          style={[
-            styles.splash,
-            { backgroundColor: isDark ? '#1b1b1b' : '#ffffff' },
-          ]}
-        >
-          <StatusBar
-            barStyle={isDark ? 'light-content' : 'dark-content'}
-            backgroundColor={isDark ? '#1b1b1b' : '#ffffff'}
-          />
+        <View style={styles.splash}>
+          <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
           <Image
             source={{ uri: SPLASH_IMAGE_URI }}
             style={styles.splashLogo}
@@ -166,10 +149,11 @@ export default function App() {
 const styles = StyleSheet.create({
   splash: {
     ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#ffffff',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Matches the native splash icon size (expo-splash-screen imageWidth: 200).
+  // Matches the native launch window drawable (200dp seal centered).
   splashLogo: {
     width: 200,
     height: 200,
