@@ -7,3 +7,7 @@ crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true
+
+[[kv_namespaces]]
+binding = "POE_MONITOR"
+id = "d8f69ef8a59b49b294eb20f69b69d278"
