@@ -1,9 +1,9 @@
 name: POE news notifications
 
 on:
-  schedule:
-    # Every 5 minutes, offset from the hour to dodge GitHub's scheduler backlog.
-    - cron: '3,8,13,18,23,28,33,38,43,48,53,58 * * * *'
+  # Triggered every 5 minutes by the Cloudflare Worker cron (workflow_dispatch).
+  # No `schedule:` trigger on purpose: GitHub auto-disables scheduled workflows
+  # after 60 days without repo activity, and scheduling here would double runs.
   workflow_dispatch:
 
 permissions:
