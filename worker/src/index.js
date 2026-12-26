@@ -1,7 +1,9 @@
 const OWNER = "SteliosGee";
 const REPO = "poe-app";
 const WORKFLOW = "news-notifications.yml";
+const ALERT_WORKFLOW = "pipeline-alert.yml";
 const DISPATCH_URL = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`;
+const ALERT_DISPATCH_URL = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${ALERT_WORKFLOW}/dispatches`;
 const RUNS_URL = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/runs?per_page=20`;
 
 const STATE_KEY = "monitor_state";
@@ -40,34 +42,41 @@ async function saveState(env, state) {
   }
 }
 
-async function sendEmail(env, subject, text) {
-  const from = env.ALERT_FROM || "POE Pipeline Monitor <onboarding@resend.dev>";
-  const to = env.ALERT_EMAIL;
-  if (!env.RESEND_API_KEY || !to) {
-    console.error(
-      `poe-monitor: EMAIL NOT CONFIGURED (set RESEND_API_KEY secret and ALERT_EMAIL var) :: ${subject} :: ${text}`
-    );
+/**
+ * Delivers a monitor alert through GitHub Issues: dispatches pipeline-alert.yml,
+ * which runs as github-actions[bot] and creates/comments/closes an issue
+ * assigned to the repo owner (GitHub emails the owner on assignment and on
+ * comments to issues they are involved in).
+ */
+async function sendAlert(env, { action, key, title, body }) {
+  if (!env.GITHUB_TOKEN) {
+    console.error(`poe-monitor: cannot dispatch alert (${key}): GITHUB_TOKEN missing`);
     return false;
   }
   try {
-    const res = await fetch("https://api.resend.com/emails", {
+    const res = await fetch(ALERT_DISPATCH_URL, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${env.RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ from, to: [to], subject, text }),
+      headers: { ...ghHeaders(env.GITHUB_TOKEN), "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ref: "master",
+        inputs: {
+          action,
+          key: String(key),
+          title: title || "",
+          body: body || "",
+        },
+      }),
       signal: AbortSignal.timeout(15000),
     });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      console.error(`poe-monitor: Resend email failed (${res.status}): ${body}`);
+    if (res.status !== 204) {
+      const text = await res.text().catch(() => "");
+      console.error(`poe-monitor: alert workflow dispatch failed (${res.status}) for ${key}: ${text}`);
       return false;
     }
-    console.log(`poe-monitor: email sent: ${subject}`);
+    console.log(`poe-monitor: alert dispatched (${action} ${key}): ${title || ""}`);
     return true;
   } catch (error) {
-    console.error("poe-monitor: Resend request error", error);
+    console.error(`poe-monitor: alert dispatch error for ${key}`, error);
     return false;
   }
 }
@@ -77,14 +86,19 @@ async function sendEmail(env, subject, text) {
  * error, stalled pipeline), rate-limited while the same kind of problem
  * persists.
  */
-async function alertPersistent(env, state, kind, subject, text) {
+async function alertPersistent(env, state, kind, title, body) {
   const now = Date.now();
   if (state.unhealthy && state.unhealthy.kind === kind) {
     if (now - state.lastAlertAt < ALERT_COOLDOWN_MS) return false;
   }
   state.lastAlertAt = now;
-  state.unhealthy = { kind, detail: text };
-  await sendEmail(env, subject, `${text}\n\nTime: ${new Date(now).toISOString()}`);
+  state.unhealthy = { kind, detail: body };
+  await sendAlert(env, {
+    action: "open",
+    key: `kind:${kind}`,
+    title,
+    body: `${body}\n\nTime: ${new Date(now).toISOString()}`,
+  });
   return true;
 }
 
@@ -98,7 +112,7 @@ async function checkPipeline(env, dispatchOk, dispatchError) {
       env,
       state,
       "dispatch",
-      "POE pipeline: workflow dispatch FAILED",
+      "Workflow dispatch FAILED",
       `The Cloudflare Worker could not trigger the GitHub workflow.\nError: ${dispatchError}\n\nPush notifications will stop until this is fixed. Check the GITHUB_TOKEN secret (fine-grained PAT with Actions read/write) and the GitHub status page.`
     );
   }
@@ -119,8 +133,8 @@ async function checkPipeline(env, dispatchOk, dispatchError) {
         env,
         state,
         "github-api",
-        `POE pipeline: GitHub API error (${res.status})`,
-        `The monitor could not read workflow runs from GitHub (HTTP ${res.status}).\n${body}\n\nThis usually means the fine-grained PAT is expired or lost its Actions/Workflows permission, or GitHub is having an outage.`
+        `GitHub API error (${res.status})`,
+        `The monitor could not read workflow runs from GitHub (HTTP ${res.status}).\n${body}\n\nThis usually means the fine-grained PAT expired or lost its Actions/Workflows permission, or GitHub is having an outage.`
       );
     } else {
       const data = await res.json();
@@ -132,13 +146,16 @@ async function checkPipeline(env, dispatchOk, dispatchError) {
         .filter(r => FAILED_CONCLUSIONS.includes(r.conclusion) && !alerted.has(r.id))
         .slice(0, 3);
       for (const run of failed) {
-        await sendEmail(
-          env,
-          `POE pipeline: workflow run #${run.run_number} ${run.conclusion}`,
-          `A run of ${WORKFLOW} finished with conclusion "${run.conclusion}".\n\nRun: ${run.html_url}\nEvent: ${run.event}\nStarted: ${run.run_started_at || run.created_at}\nFinished: ${run.updated_at}\n\nWhat to do: open the run log above. The usual suspects are the "Check feed and send push notifications" step (RSS feed down/changed, Expo push error, missing secret) and the "Commit updated push state" step.`
-        );
-        alerted.add(run.id);
-        state.lastAlertAt = Date.now();
+        const ok = await sendAlert(env, {
+          action: "open",
+          key: `run:${run.id}`,
+          title: `Workflow run #${run.run_number} ${run.conclusion}`,
+          body: `A run of ${WORKFLOW} finished with conclusion "${run.conclusion}".\n\nRun: ${run.html_url}\nEvent: ${run.event}\nStarted: ${run.run_started_at || run.created_at}\nFinished: ${run.updated_at}\n\nWhat to do: open the run log above. The usual suspects are the "Check feed and send push notifications" step (RSS feed down/changed, Expo push error, missing secret) and the "Commit updated push state" step.`,
+        });
+        if (ok) {
+          alerted.add(run.id);
+          state.lastAlertAt = Date.now();
+        }
       }
       state.alertedRunIds = Array.from(alerted).slice(-MAX_ALERTED_RUN_IDS);
 
@@ -157,22 +174,23 @@ async function checkPipeline(env, dispatchOk, dispatchError) {
           env,
           state,
           "stall",
-          `POE pipeline: no successful run for ${mins} minutes`,
+          `No successful run for ${mins} minutes`,
           `The last successful run of ${WORKFLOW} finished ${mins} minutes ago (limit ${Math.round(STALL_MS / 60000)} min).\n\nEither the Worker cron is not firing, the workflow is queued/failing silently, or GitHub delays runs.\nLatest runs: ${runs
             .slice(0, 5)
             .map(r => `#${r.run_number}=${r.conclusion || r.status}`)
             .join(", ")}`
         );
       } else if (dispatchOk && githubOk && state.unhealthy) {
-        // Pipeline recovered: tell the user so a resolved incident isn't left hanging.
-        await sendEmail(
-          env,
-          "POE pipeline: recovered",
-          `The pipeline is healthy again. The previous problem was: ${state.unhealthy.kind}.\nLatest runs: ${runs
+        // Pipeline recovered: resolve the open alert issue.
+        await sendAlert(env, {
+          action: "resolve",
+          key: `kind:${state.unhealthy.kind}`,
+          title: "Pipeline recovered",
+          body: `The pipeline is healthy again. Latest runs: ${runs
             .slice(0, 5)
             .map(r => `#${r.run_number}=${r.conclusion || r.status}`)
-            .join(", ")}`
-        );
+            .join(", ")}`,
+        });
         state.unhealthy = null;
       }
     }
@@ -229,7 +247,7 @@ export default {
       return Response.json({
         ok: true,
         service: "poe-news-clock",
-        emailConfigured: Boolean(env.RESEND_API_KEY && env.ALERT_EMAIL),
+        alertChannel: "github-issues",
         lastCheckedAt: state.lastCheckedAt ? new Date(state.lastCheckedAt).toISOString() : null,
         lastDispatchOk: state.lastDispatchOk ?? null,
         unhealthy: state.unhealthy || null,

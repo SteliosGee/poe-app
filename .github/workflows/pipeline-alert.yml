@@ -1,0 +1,79 @@
+name: POE pipeline alert
+
+# Called by the Cloudflare Worker monitor (workflow_dispatch) to open or
+# resolve alert issues. Runs as github-actions[bot], so assigning the issue to
+# the repo owner triggers GitHub's assignment notification email.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "open or resolve"
+        required: true
+      key:
+        description: "Dedupe key (e.g. dispatch, stall, run-12345)"
+        required: true
+      title:
+        description: "Issue title (open only)"
+        required: false
+      body:
+        description: "Alert details"
+        required: true
+
+permissions:
+  issues: write
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update pipeline alert issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const action = core.getInput('action') || context.payload.inputs.action;
+            const key = context.payload.inputs.key;
+            const title = context.payload.inputs.title || `POE pipeline alert: ${key}`;
+            const body = context.payload.inputs.body || '';
+            const marker = `<!-- poe-monitor:${key} -->`;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const now = new Date().toISOString();
+
+            const search = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${owner}/${repo} is:issue is:open "${marker}" in:body`,
+            });
+            const existing = search.data.items[0];
+
+            if (action === 'resolve') {
+              if (!existing) {
+                core.info(`No open alert issue for ${key}; nothing to resolve.`);
+                return;
+              }
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: existing.number,
+                body: `✅ Resolved at ${now}\n\n${body}`,
+              });
+              await github.rest.issues.update({
+                owner, repo, issue_number: existing.number, state: 'closed',
+                state_reason: 'completed',
+              });
+              core.info(`Closed alert issue #${existing.number} for ${key}.`);
+              return;
+            }
+
+            if (existing) {
+              const comment = await github.rest.issues.createComment({
+                owner, repo, issue_number: existing.number,
+                body: `🔁 Still failing at ${now}\n\n${body}`,
+              });
+              core.info(`Commented on existing alert issue #${existing.number}.`);
+              return;
+            }
+
+            const issue = await github.rest.issues.create({
+              owner, repo,
+              title: `⚠️ ${title}`,
+              body: `${marker}\n${body}\n\n_Detected at ${now} by the POE pipeline monitor (Cloudflare Worker)._`,
+              assignees: [owner],
+            });
+            core.info(`Created alert issue #${issue.data.number}: ${issue.data.html_url}`);
